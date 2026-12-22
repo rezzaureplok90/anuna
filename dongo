@@ -1,0 +1,64 @@
+
+#!/bin/bash
+
+SKU="F16"
+RG="rg-fabric-capacities"
+RG_LOCATION="eastus"
+
+# Create resource group if missing
+az group create \
+  --name "$RG" \
+  --location "$RG_LOCATION" \
+  --output none
+
+# All 42 configured regions
+REGIONS=(
+  brazilsouth canadacentral canadaeast mexicocentral
+  centralus eastus eastus2 northcentralus southcentralus
+  westus westus2 westus3
+
+  northeurope westeurope francecentral germanywestcentral
+  italynorth norwayeast polandcentral spaincentral
+  swedencentral switzerlandnorth switzerlandwest uksouth ukwest
+
+  uaenorth southafricanorth
+
+  eastasia southeastasia australiaeast australiasoutheast
+  centralindia southindia indonesiacentral israelcentral
+  japaneast japanwest koreacentral malaysiawest
+  newzealandnorth taiwannorth taiwannorthwest
+)
+
+for REGION in "${REGIONS[@]}"; do
+
+    NAME="${REGION}onez"
+
+    echo "[CREATE] $NAME in $REGION"
+
+    if az fabric capacity show \
+        --resource-group "$RG" \
+        --capacity-name "$NAME" \
+        >/dev/null 2>&1; then
+
+        echo "[SKIP] Already exists: $NAME"
+        continue
+    fi
+
+    az fabric capacity create \
+        --capacity-name "$NAME" \
+        --resource-group "$RG" \
+        --location "$REGION" \
+        --sku "{name:${SKU},tier:Fabric}" \
+        --no-wait
+
+    if [ $? -eq 0 ]; then
+        echo "[SUCCESS] $NAME"
+    else
+        echo "[FAILED] $NAME"
+    fi
+
+done
+
+echo "================================"
+echo "Deployment submission completed"
+echo "================================"
