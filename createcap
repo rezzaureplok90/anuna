@@ -1,11 +1,20 @@
 #!/bin/bash
 
 # Configuration
-# Ensure you are logged in: az login --use-device-code
-
 echo "=========================================="
 echo " Starting Fabric Capacity Deployment (F16)"
 echo "=========================================="
+
+# 1. Verify Subscription
+CURRENT_SUB_ID=$(az account show --query id -o tsv)
+CURRENT_SUB_NAME=$(az account show --query name -o tsv)
+
+if [ -z "$CURRENT_SUB_ID" ]; then
+    echo "[ERROR] No subscription selected. Please run 'az login' and 'az account set --subscription <name>'."
+    exit 1
+fi
+
+echo "[INFO] Using Subscription: $CURRENT_SUB_NAME (ID: $CURRENT_SUB_ID)"
 
 # Function to map Display Name to Azure Region Code
 get_region_code() {
@@ -63,7 +72,6 @@ create_fabric_capacity() {
     local REGION_CODE=$(get_region_code "$REGION_DISPLAY")
     
     # Unique name: region code + 'onez'
-    # Example: canadaeast -> canadaeastonez
     local CAP_NAME="${REGION_CODE}onez"
 
     echo "[INFO] Processing: $REGION_DISPLAY ($REGION_CODE)"
@@ -76,21 +84,23 @@ create_fabric_capacity() {
     fi
 
     # Create Fabric Capacity
-    # Note: We do not specify --resource-group because Fabric Capacities are global resources
-    # and often ignore RG or use a default system RG.
     echo "  [CREATE] Deploying Capacity: $CAP_NAME..."
+    
+    # We use --debug only for the first failure to see the exact error, 
+    # but for speed we just check the exit code here.
     az fabric capacity create \
         --name "$CAP_NAME" \
         --location "$REGION_CODE" \
         --sku Standard_F16 \
         --tier Standard \
-        --no-wait > /dev/null 2>&1
+        --no-wait > /tmp/fabric_deploy.log 2>&1
 
     if [ $? -eq 0 ]; then
         echo "  [SUCCESS] Capacity $CAP_NAME creation initiated."
     else
         echo "  [ERROR] Failed to create capacity $CAP_NAME in $REGION_CODE."
-        echo "         Hint: Check quota or SKU availability."
+        echo "         Last error line:"
+        tail -n 5 /tmp/fabric_deploy.log | sed 's/^/           /'
     fi
 }
 
