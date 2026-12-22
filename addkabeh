@@ -1,0 +1,125 @@
+
+cat > create-workspaces.sh <<'EOF'
+#!/usr/bin/env bash
+
+set -u
+
+API="https://api.fabric.microsoft.com/v1"
+RESOURCE="https://api.fabric.microsoft.com"
+
+if ! command -v jq >/dev/null 2>&1; then
+    echo "ERROR: jq is required. Install with: sudo apt-get install -y jq"
+    exit 1
+fi
+
+if ! az account get-access-token --resource "$RESOURCE" >/dev/null 2>&1; then
+    echo "ERROR: Azure CLI login/token unavailable. Run az login first."
+    exit 1
+fi
+
+# Retrieve all pages from a Fabric API endpoint.
+get_all_pages() {
+    local url="$1"
+    local page all='[]' next
+
+    while [[ -n "$url" ]]; do
+        page=$(az rest --method get --url "$url" \
+            --resource "$RESOURCE" --output json) || return 1
+
+        all=$(jq -cn \
+            --argjson a "$all" \
+            --argjson b "$(jq '.value // []' <<< "$page")" \
+            '$a + $b')
+
+        next=$(jq -r '.continuationUri // empty' <<< "$page")
+        url="$next"
+    done
+
+    printf '%s\n' "$all"
+}
+
+echo "Retrieving existing Fabric capacities..."
+CAPACITIES=$(get_all_pages "$API/capacities") || exit 1
+
+echo "Retrieving existing Fabric workspaces..."
+WORKSPACES=$(get_all_pages "$API/workspaces") || exit 1
+
+TOTAL=0
+CREATED=0
+SKIPPED=0
+FAILED=0
+
+while IFS=$'\t' read -r REGION CAPACITY_ID CAPACITY_NAME STATE; do
+    [[ -z "$REGION" || -z "$CAPACITY_ID" ]] && continue
+
+    # Convert "Central US" into "centralus".
+    REGION_SLUG=$(printf '%s' "$REGION" |
+        tr '[:upper:]' '[:lower:]' | tr -d ' -')
+
+    WORKSPACE="elearning-${REGION_SLUG}"
+    TOTAL=$((TOTAL + 1))
+
+    if [[ "$STATE" != "Active" ]]; then
+        echo "[SKIP] $WORKSPACE - capacity is $STATE"
+        SKIPPED=$((SKIPPED + 1))
+        continue
+    fi
+
+    EXISTING_ID=$(jq -r --arg name "$WORKSPACE" \
+        '[.[] | select(.displayName == $name)][0].id // empty' \
+        <<< "$WORKSPACES")
+
+    if [[ -n "$EXISTING_ID" ]]; then
+        EXISTING_CAPACITY=$(jq -r --arg name "$WORKSPACE" \
+            '[.[] | select(.displayName == $name)][0].capacityId // empty' \
+            <<< "$WORKSPACES")
+
+        if [[ "$EXISTING_CAPACITY" == "$CAPACITY_ID" ]]; then
+            echo "[EXISTS] $WORKSPACE - correctly assigned"
+        else
+            echo "[EXISTS] $WORKSPACE - capacity mismatch; not changed"
+        fi
+
+        SKIPPED=$((SKIPPED + 1))
+        continue
+    fi
+
+    BODY=$(jq -cn \
+        --arg name "$WORKSPACE" \
+        --arg id "$CAPACITY_ID" \
+        '{displayName:$name, capacityId:$id}')
+
+    echo "[CREATE] $WORKSPACE -> $CAPACITY_NAME ($REGION)"
+
+    if RESULT=$(az rest --method post \
+        --url "$API/workspaces" \
+        --resource "$RESOURCE" \
+        --headers "Content-Type=application/json" \
+        --body "$BODY" --output json 2>&1); then
+
+        WS_ID=$(jq -r '.id // "created"' <<< "$RESULT" 2>/dev/null)
+        echo "[SUCCESS] $WORKSPACE | ID: $WS_ID"
+        CREATED=$((CREATED + 1))
+    else
+        echo "[FAILED] $WORKSPACE: $RESULT"
+        FAILED=$((FAILED + 1))
+    fi
+
+done < <(jq -r '
+    .[]
+    | select((.displayName // "") | endswith("onez"))
+    | [.region, .id, .displayName, .state]
+    | @tsv
+' <<< "$CAPACITIES")
+
+echo
+echo "========== SUMMARY =========="
+echo "Capacities checked: $TOTAL"
+echo "Workspaces created: $CREATED"
+echo "Skipped:            $SKIPPED"
+echo "Failed:             $FAILED"
+echo "=============================="
+EOF
+
+chmod +x create-workspaces.sh
+./create-workspaces.sh
