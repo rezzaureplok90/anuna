@@ -1,0 +1,152 @@
+#!/bin/bash
+
+# Configuration
+# Ensure you are logged in: az login --use-device-code
+
+# Set your existing Resource Group here where capacities will be created
+DEFAULT_RG="rg-fabric-global"
+
+echo "=========================================="
+echo " Starting Fabric Capacity Deployment (F16)"
+echo "=========================================="
+
+# Function to map Display Name to Azure Region Code
+get_region_code() {
+    local display_name="$1"
+    case "$display_name" in
+        "Brazil South") echo "brazilsouth" ;;
+        "Canada Central") echo "canadacentral" ;;
+        "Canada East") echo "canadaeast" ;;
+        "Mexico Central") echo "mexicocentral" ;;
+        "US - Central US") echo "centralus" ;;
+        "US - East US") echo "eastus" ;;
+        "US - East US 2") echo "eastus2" ;;
+        "US - North Central US") echo "northcentralus" ;;
+        "US - South Central US") echo "southcentralus" ;;
+        "US - West US") echo "westus" ;;
+        "US - West US 2") echo "westus2" ;;
+        "US - West US 3") echo "westus3" ;;
+        "Europe - North Europe") echo "northeurope" ;;
+        "Europe - West Europe") echo "westeurope" ;;
+        "France Central") echo "francecentral" ;;
+        "Germany West Central") echo "germanywestcentral" ;;
+        "Italy North") echo "italynorth" ;;
+        "Norway East") echo "norwayeast" ;;
+        "Poland Central") echo "polandcentral" ;;
+        "Spain Central") echo "spaincentral" ;;
+        "Sweden Central") echo "swedencentral" ;;
+        "Switzerland North") echo "switzerlandnorth" ;;
+        "Switzerland West") echo "switzerlandwest" ;;
+        "UK South") echo "uksouth" ;;
+        "UK West") echo "ukwest" ;;
+        "Asia - East Asia") echo "eastasia" ;;
+        "Asia - Southeast Asia") echo "southeastasia" ;;
+        "Australia East") echo "australiaeast" ;;
+        "Australia Southeast") echo "australiasoutheast" ;;
+        "India - Central India") echo "centralindia" ;;
+        "India - South India") echo "southindia" ;;
+        "Indonesia Central") echo "indonesiacentral" ;;
+        "Israel Central") echo "israelcentral" ;;
+        "Japan East") echo "japaneast" ;;
+        "Japan West") echo "japanwest" ;;
+        "Korea Central") echo "koreacentral" ;;
+        "Malaysia West") echo "malaysiawest" ;;
+        "New Zealand North") echo "newzealandnorth" ;;
+        "Taiwan North") echo "taiwannorth" ;;
+        "Taiwan Northwest") echo "taiwannorthwest" ;;
+        "UAE North") echo "uaenorth" ;;
+        "South Africa North") echo "southafricanorth" ;;
+        *) echo "${display_name,,}" ;; # Fallback: lowercase the input
+    esac
+}
+
+# Function to create capacity in a given region
+create_fabric_capacity() {
+    local REGION_DISPLAY=$1
+    local CAP_NAME=$2
+    local REGION_CODE=$(get_region_code "$REGION_DISPLAY")
+
+    echo "[INFO] Processing: $REGION_DISPLAY ($REGION_CODE)"
+
+    # Check if Capacity already exists
+    if az fabric capacity show --name "$CAP_NAME" --resource-group "$DEFAULT_RG" > /dev/null 2>&1; then
+        echo "  [SKIP] Capacity $CAP_NAME already exists."
+        return 0
+    fi
+
+    # Create Fabric Capacity
+    echo "  [CREATE] Deploying Capacity: $CAP_NAME in $REGION_CODE..."
+    az fabric capacity create \
+        --name "$CAP_NAME" \
+        --resource-group "$DEFAULT_RG" \
+        --location "$REGION_CODE" \
+        --sku Standard_F16 \
+        --tier Standard \
+        --no-wait > /dev/null 2>&1
+
+    if [ $? -eq 0 ]; then
+        echo "  [SUCCESS] Capacity $CAP_NAME creation initiated."
+    else
+        echo "  [ERROR] Failed to create capacity $CAP_NAME in $REGION_CODE."
+        echo "         Hint: This region might not support F16 SKU. Try 'Standard_F64' or check quota."
+    fi
+}
+
+# --- Americas ---
+echo "=== Americas ==="
+create_fabric_capacity "Brazil South" "capbrazilsouthf1601"
+create_fabric_capacity "Canada Central" "capcanadacentralf1601"
+create_fabric_capacity "Canada East" "capcanadaeastf1601"
+create_fabric_capacity "Mexico Central" "capmexicocentralf1601"
+create_fabric_capacity "US - Central US" "capcentralusf1601"
+create_fabric_capacity "US - East US" "capeastusf1601"
+create_fabric_capacity "US - East US 2" "capeastus2f1601"
+create_fabric_capacity "US - North Central US" "capnorthcentralusf1601"
+create_fabric_capacity "US - South Central US" "capsouthcentralusf1601"
+create_fabric_capacity "US - West US" "capwestusf1601"
+create_fabric_capacity "US - West US 2" "capwestus2f1601"
+create_fabric_capacity "US - West US 3" "capwestus3f1601"
+
+# --- Europe ---
+echo "=== Europe ==="
+create_fabric_capacity "Europe - North Europe" "capnortheuropef1601"
+create_fabric_capacity "Europe - West Europe" "capwesteuropef1601"
+create_fabric_capacity "France Central" "capfrancecentralf1601"
+create_fabric_capacity "Germany West Central" "capgermanywestcentralf1601"
+create_fabric_capacity "Italy North" "capitalynorthf1601"
+create_fabric_capacity "Norway East" "capnorwayeastf1601"
+create_fabric_capacity "Poland Central" "cappolandcentralf1601"
+create_fabric_capacity "Spain Central" "caspaincentralf1601"
+create_fabric_capacity "Sweden Central" "capswedencentralf1601"
+create_fabric_capacity "Switzerland North" "capswitzerlandnorthf1601"
+create_fabric_capacity "Switzerland West") "capswitzerlandwestf1601"
+create_fabric_capacity "UK South") "capuksouthf1601"
+create_fabric_capacity "UK West") "capukwestf1601"
+
+# --- Asia Pacific ---
+echo "=== Asia Pacific ==="
+create_fabric_capacity "Asia - East Asia") "capeasteasiaf1601"
+create_fabric_capacity "Asia - Southeast Asia") "capsoutheastasiaf1601"
+create_fabric_capacity "Australia East") "capaustraliaeastf1601"
+create_fabric_capacity "Australia Southeast") "capaustraliasoutheastf1601"
+create_fabric_capacity "India - Central India") "capcentralindiaf1601"
+create_fabric_capacity "India - South India") "capsouthindiaf1601"
+create_fabric_capacity "Indonesia Central") "capindonesiacentralf1601"
+create_fabric_capacity "Israel Central") "capisraelcentralf1601"
+create_fabric_capacity "Japan East") "capjapaneastf1601"
+create_fabric_capacity "Japan West") "capjapanwestf1601"
+create_fabric_capacity "Korea Central") "capkoreacentralf1601"
+create_fabric_capacity "Malaysia West") "capmalaysiawestf1601"
+create_fabric_capacity "New Zealand North") "capnewzealandnorthf1601"
+create_fabric_capacity "Taiwan North") "captaiwannorthf1601"
+create_fabric_capacity "Taiwan Northwest") "captaiwannorthwestf1601"
+
+# --- Middle East & Africa ---
+echo "=== Middle East & Africa ==="
+create_fabric_capacity "UAE North") "capuaenorthf1601"
+create_fabric_capacity "South Africa North") "capsouthafricanorthf1601"
+
+echo "=========================================="
+echo " Deployment Process Finished."
+echo " Run 'az fabric capacity list' to verify."
+echo "=========================================="
