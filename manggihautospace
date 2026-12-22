@@ -1,0 +1,63 @@
+#!/bin/bash
+
+# ==============================================================================
+# FABRIC AUTOMATION SCRIPT (REPAIRED)
+# ==============================================================================
+# Description: Automatically finds Workspace ID by name and performs operations.
+# Requirements: az cli, jq
+# ==============================================================================
+
+# --- 1. CONFIGURATION ---
+# Change ONLY the name here. The ID will be found automatically.
+TARGET_WORKSPACE_NAME="elearning-westus2"
+
+# Microsoft Fabric API Base Configuration
+RESOURCE="https://api.fabric.microsoft.com"
+API="$RESOURCE/v1"
+
+# --- 2. CORE FUNCTIONS ---
+
+# Helper function to make GET requests via Azure CLI
+# It uses the $RESOURCE variable to ensure authentication is handled correctly
+api_get() {
+    az rest --method get --url "$1" --resource "$RESOURCE" --output json
+}
+
+# --- 3. DYNAMIC WORKSPACE LOOKUP ---
+echo "[INFO] Searching for workspace: '$TARGET_WORKSPACE_NAME'..."
+
+# Fetch all workspaces and filter for the one matching your target name using jq
+WORKSPACE_DATA=$(api_get "$API/workspaces" | jq -r --arg name "$TARGET_WORKSPACE_NAME" '.value[] | select(.displayName == $name)')
+
+# --- 4. VALIDATION & ERROR HANDLING ---
+
+# If the name doesn't exist, print a list of all real workspaces to help the user fix it
+if [[ -z "$WORKSPACE_DATA" || "$WORKSPACE_DATA" == "null" ]]; then
+    echo "[ERROR] Workspace '$TARGET_WORKSPACE_NAME' not found!"
+    echo "----------------------------------------------------------------"
+    echo "HERE ARE THE WORKSPACES YOU ACTUALLY HAVE ACCESS TO:"
+    # This lists all available names and IDs so you can copy-paste the correct name
+    api_get "$API/workspaces" | jq -r '.value[] | "  - \(.displayName) (ID: \(.id))"'
+    echo "----------------------------------------------------------------"
+    echo "ACTION REQUIRED: Update TARGET_WORKSPACE_NAME with a name from the list above."
+    exit 1
+fi
+
+# Assign the real values found to your variables
+WORKSPACE_ID=$(echo "$WORKSPACE_DATA" | jq -r '.id')
+WORKSPACE_NAME=$(echo "$WORKSPACE_DATA" | jq -r '.displayName')
+
+echo "[OK] Successfully identified workspace:"
+echo "     NAME: $WORKSPACE_NAME"
+echo "     ID:   $WORKSPACE_ID"
+echo ""
+
+# --- 5. MAIN SCRIPT LOGIC ---
+# Now that we have the correct WORKSPACE_ID, you can run your commands.
+# Below is an example of how to list all items in that workspace:
+
+echo "[INFO] Fetching items in '$WORKSPACE_NAME'..."
+api_get "$API/workspaces/$WORKSPACE_ID/items" | jq '.value[] | {name: .displayName, type: .type, id: .id}'
+
+echo ""
+echo "[SUCCESS] Script completed successfully."
