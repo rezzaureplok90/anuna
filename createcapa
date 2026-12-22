@@ -62,14 +62,23 @@ create_fabric_capacity() {
     local REGION_DISPLAY=$1
     local REGION_CODE=$(get_region_code "$REGION_DISPLAY")
     
-    # Generate unique name based on region code + suffix 'onez'
-    # No hyphens, no numbers, just letters
+    # Unique name: region code + 'onez'
+    # Example: canadaeast -> canadaeastonez
     local CAP_NAME="${REGION_CODE}onez"
 
-    echo "[INFO] Processing: $REGION_DISPLAY ($REGION_CODE) -> Cap Name: $CAP_NAME"
+    echo "[INFO] Processing: $REGION_DISPLAY ($REGION_CODE)"
+    echo "[INFO] Target Name: $CAP_NAME"
 
-    # Create Fabric Capacity directly without Resource Group dependency issues
-    # Using --yes to avoid confirmation prompts
+    # Check if Capacity already exists
+    if az fabric capacity show --name "$CAP_NAME" > /dev/null 2>&1; then
+        echo "  [SKIP] Capacity $CAP_NAME already exists."
+        return 0
+    fi
+
+    # Create Fabric Capacity
+    # Note: We do not specify --resource-group because Fabric Capacities are global resources
+    # and often ignore RG or use a default system RG.
+    echo "  [CREATE] Deploying Capacity: $CAP_NAME..."
     az fabric capacity create \
         --name "$CAP_NAME" \
         --location "$REGION_CODE" \
@@ -81,7 +90,7 @@ create_fabric_capacity() {
         echo "  [SUCCESS] Capacity $CAP_NAME creation initiated."
     else
         echo "  [ERROR] Failed to create capacity $CAP_NAME in $REGION_CODE."
-        echo "         Hint: This region might not support F16 SKU or quota exceeded."
+        echo "         Hint: Check quota or SKU availability."
     fi
 }
 
@@ -142,5 +151,5 @@ create_fabric_capacity "South Africa North"
 echo "=========================================="
 echo " Deployment Process Finished."
 echo " Run 'az fabric capacity list' to verify."
-echo " Unique names used: e.g., brazilsonesz, canadacentralonez"
+echo " Names used: e.g., brazilsonesz, canadacentralonez"
 echo "=========================================="
