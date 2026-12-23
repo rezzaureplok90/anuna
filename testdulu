@@ -9,7 +9,7 @@ API="https://api.fabric.microsoft.com/v1"
 RESOURCE="https://api.fabric.microsoft.com"
 
 # Defaults
-WORKSPACE_IDS="0c7da5ff-d21f-4703-9d68-c8babe51911b"
+WORKSPACE_IDS="b238fb61-ce9b-4d6f-bf35-5b564f4eec77"
 EXPECTED_NAME_PATTERN="mikylearning"  # New: validation pattern
 POOL_NAME="SmallAutoPool"
 PIPELINE_NAME="MLOP_MIKY"
