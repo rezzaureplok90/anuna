@@ -193,23 +193,30 @@ deploy_to_workspace() {
         printf '  Notebook: %s (%s)\n' "$nb_name" "$nb_id"
     done
 
-    echo "[3/5] Creating/checking pipeline..."
+    echo "[3/5] Creating/updating pipeline definition..."
     pipeline_items="$(api_get "$API/workspaces/$ws_id/items?type=DataPipeline")"
     pipeline_id="$(jq -r --arg name "$PIPELINE_NAME" '[.value[]? | select(.displayName == $name)][0].id // empty' <<<"$pipeline_items")"
+
+    # Fabric TridentNotebook activities require typeProperties.notebookId AND workspaceId.
+    activities_json="$(printf '%s\n' "${notebook_ids[@]}" | jq -R . | jq -s \
+        --arg workspaceId "$ws_id" \
+        'to_entries | map({name:("Notebook_" + (.key|tostring)),type:"TridentNotebook",dependsOn:[],policy:{timeout:"0.12:00:00",retry:0,retryIntervalInSeconds:30,secureOutput:false,secureInput:false},typeProperties:{notebookId:.value,workspaceId:$workspaceId}})')"
+    pipeline_content="$(jq -cn --argjson acts "$activities_json" \
+        '{properties:{description:"Automated notebook pipeline",activities:$acts}}')"
+    pipeline_b64="$(printf '%s' "$pipeline_content" | base64 -w 0)"
+    pipeline_def="$(jq -cn --arg payload "$pipeline_b64" \
+        '{parts:[{path:"pipeline-content.json",payload:$payload,payloadType:"InlineBase64"}]}')"
+
     if [[ -z "$pipeline_id" ]]; then
-        activities_json="$(printf '%s\n' "${notebook_ids[@]}" | jq -R . | jq -s \
-            'to_entries | map({name:("Notebook_" + (.key|tostring)),type:"TridentNotebook",dependsOn:[],properties:{notebookId:.value}})')"
-        pipeline_content="$(jq -cn --argjson acts "$activities_json" \
-            '{properties:{description:"Automated notebook pipeline",activities:$acts}}')"
-        pipeline_b64="$(printf '%s' "$pipeline_content" | base64 -w 0)"
-        pipeline_def="$(jq -cn --arg payload "$pipeline_b64" \
-            '{parts:[{path:"pipeline-content.json",payload:$payload,payloadType:"InlineBase64"}]}')"
-        pipeline_body="$(jq -cn --arg name "$PIPELINE_NAME" --argjson definition "$pipeline_def" \
-            '{displayName:$name,definition:$definition}')"
-        api_post "$API/workspaces/$ws_id/dataPipelines" "$pipeline_body" >/dev/null
+        # Create the pipeline item first, then apply its definition.
+        create_body="$(jq -cn --arg name "$PIPELINE_NAME" '{displayName:$name,type:"DataPipeline"}')"
+        api_post "$API/workspaces/$ws_id/items" "$create_body" >/dev/null
         pipeline_id="$(wait_for_item DataPipeline "$PIPELINE_NAME" "$ws_id")"
     fi
-    printf '  Pipeline: %s (%s)\n' "$PIPELINE_NAME" "$pipeline_id"
+
+    update_body="$(jq -cn --argjson definition "$pipeline_def" '{definition:$definition}')"
+    api_post "$API/workspaces/$ws_id/items/$pipeline_id/updateDefinition" "$update_body" >/dev/null
+    printf '  Pipeline definition applied: %s (%s)\n' "$PIPELINE_NAME" "$pipeline_id"
 
     if [[ "$SKIP_SCHEDULE" != true ]]; then
         echo "[4/5] Creating schedule..."
