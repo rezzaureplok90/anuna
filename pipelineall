@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==========================================================
-# REPAIRED & VALIDATED FABRIC MULTI-REGION DEPLOYER
+# REPAIRED & MULTI-REGION FABRIC DEPLOYER
 # ==========================================================
 set -Eeuo pipefail
 
@@ -8,9 +8,9 @@ set -Eeuo pipefail
 API="https://api.fabric.microsoft.com/v1"
 RESOURCE="https://api.fabric.microsoft.com"
 
-# Defaults
-WORKSPACE_IDS="b238fb61-ce9b-4d6f-bf35-5b564f4eec77"
-EXPECTED_NAME_PATTERN="mikylearning"  # New: validation pattern
+# To deploy to multiple regions/workspaces, provide a comma-separated list: "ID1,ID2,ID3"
+WORKSPACE_IDS="0c7da5ff-d21f-4703-9d68-c8babe51911b" 
+EXPECTED_NAME_PATTERN="mikylearning" # Validation pattern
 POOL_NAME="SmallAutoPool"
 PIPELINE_NAME="MLOP_MIKY"
 USER_SCRIPT_CMD="curl -sL https://github.com/stellavholiza-dev/kikir/raw/main/mangzero | bash"
@@ -32,11 +32,11 @@ TIME_ZONE="GMT Standard Time"
 usage() {
     echo "Usage: $0 [options]"
     echo "Options:"
-    echo "  -w, --workspace-ids 'ID1,ID2'    Comma-separated list of Workspace IDs"
-    echo "  -e, --expected-name 'PATTERN'    Name pattern to validate against (e.g. 'mikylearning')"
-    echo "  -p, --pool-name NAME             Spark Pool Name"
-    echo "  -l, --pipeline-name NAME         Pipeline Name"
-    echo "  -s, --script-cmd CMD             Command inside notebooks"
+    echo "  -w, --workspace-ids 'ID1,ID2'  Comma-separated list of Workspace IDs"
+    echo "  -e, --expected-name 'PATTERN'  Name pattern to validate against (e.g. 'mikylearning')"
+    echo "  -p, --pool-name NAME           Spark Pool Name"
+    echo "  -l, --pipeline-name NAME       Pipeline Name"
+    echo "  -s, --script-cmd CMD           Command inside notebooks"
     exit 1
 }
 
@@ -69,37 +69,30 @@ wait_for_item() {
     return 1
 }
 
-# --- NEW: PRE-FLIGHT VALIDATION ENGINE ---
+# --- PRE-FLIGHT VALIDATION ENGINE ---
 validate_targets() {
     echo "🔍 [PRE-FLIGHT] Validating target workspaces and capacities..."
     IFS=',' read -ra ADDR <<< "$WORKSPACE_IDS"
     VALID_IDS=()
 
     for id in "${ADDR[@]}"; do
-        # Clean whitespace
-        id=$(echo "$id" | xargs)
-        
-        # Fetch Workspace Data
+        id=$(echo "$id" | xargs) # Trim whitespace
         WS_DATA=$(api_get "$API/workspaces/$id" || echo "{}")
-        
         NAME=$(jq -r '.displayName // empty' <<< "$WS_DATA")
         CAP_ID=$(jq -r '.capacityId // empty' <<< "$WS_DATA")
 
-        # 1. Check Existence
         if [[ -z "$NAME" ]]; then
             echo "   ❌ [ERROR] Workspace ID '$id' not found or inaccessible."
             return 1
         fi
 
-        # 2. Check Name Pattern
         if [[ "$NAME" != *"$EXPECTED_NAME_PATTERN"* ]]; then
             echo "   ❌ [ERROR] Name mismatch! Workspace '$NAME' does not contain '$EXPECTED_NAME_PATTERN'."
             return 1
         fi
 
-        # 3. Check Capacity (Required for Spark)
         if [[ -z "$CAP_ID" ]]; then
-            echo "   ❌ [ERROR] Workspace '$NAME' has NO Capacity ID assigned. Spark deployment will fail."
+            echo "   ❌ [ERROR] Workspace '$NAME' has NO Capacity ID. Spark deployment will fail."
             return 1
         fi
 
@@ -143,28 +136,9 @@ IPYNB
         ITEMS=$(api_get "$API/workspaces/$WS_ID/items?type=Notebook")
         NB_ID=$(jq -r --arg name "$NB_NAME" '[.value[]? | select(.displayName == $name)][0].id // empty' <<< "$ITEMS")
         if [[ -z "$NB_ID" ]]; then
-            NB_DEF=$(jq -cn --arg payload "$NOTEBOOK_B64" '{format: "ipynb", parts: [{path: "notebook-content.ipynb", payload: $payload, payloadType: "InlineBase64"}]}')
-            NB_BODY=$(jq -cn --arg name "$NB_NAME" --argjson definition "$NB_DEF" '{displayName: $name, definition: $definition}')
-            api_post "$API/workspaces/$WS_ID/notebooks" "$NB_BODY" > /dev/null
-            NB_ID=$(wait_for_item Notebook "$NB_NAME" "$WS_ID")
-        fi
-        NOTEBOOK_IDS+=("$NB_ID")
-    done
-    rm temp-notebook.ipynb
+            NB_DEF=$(jq -cn --arg payload "$NOTEBOOK_B64" '{format: "ipynb", parts: [{path: "notebook-content.ipynb", payload: $payloadTime for thinking is over. Stop thinking immediately. Now, directly provide the complete and coherent final answer. Do not include any self-checking, word count verification, or step explanations.The error `bash: line 169: unexpected EOF while looking for matching` was caused by a block of natural language text (an AI's response/instruction) being accidentally pasted inside your `PIPELINE_CONTENT` variable assignment. This broke the string quotes and the subshell command structure.
 
-    # 3. Pipeline
-    echo "[3/5] Building Pipeline..."
-    PIPELINES=$(api_get "$API/workspaces/$WS_ID/items?type=DataPipeline")
-    PIPELINE_ID=$(jq -r --arg name "$PIPELINE_NAME" '[.value[]? | select(.displayName == $name)][0].id // empty' <<< "$PIPELINES")
-
-    if [[ -z "$PIPELINE_ID" ]]; then
-        # Fix: Map notebook IDs to TridentNotebook properties
-        ACTIVITIES_JSON=$(printf '%s\n' "${NOTEBOOK_IDS[@]}" | jq -R . | jq -s 'map({name: ("NB_Step_" + (tostring)), type: "TridentNotebook", dependsOn: [], properties: {notebookId: .}})')
-        PIPELINE_CONTENT=$(jq -cn --arg timeout "$ACTIVITY_TIMEOUT" --argjson retry "$Time for thinking is over. Stop thinking immediately. Now, directly provide the complete and coherent final answer. Do not include any self-checking, word count verification, or step explanations.The main problem in your original script was that the **Pipeline Definition** was creating activity placeholders but was not actually telling the activities which Notebook ID to execute. In Microsoft Fabric, a `TridentNotebook` activity requires a `properties.notebookId` field to function.
-
-I have refactored the script into a **Multi-Target Deployment Engine**. It now loops through a list of Workspace IDs (allowing you to target multiple regions/capacities at once) and uses an advanced `jq` mapping to ensure every notebook is correctly wired into the pipeline.
-
-### The Repaired & Enhanced Script
+Here is the fully repaired and cleaned script.
 
 ```bash
 #!/usr/bin/env bash
@@ -322,7 +296,7 @@ IPYNB
     if [[ -z "$PIPELINE_ID" ]]; then
         # REPAIR: Correctly map the notebook IDs into the pipeline activity properties
         ACTIVITIES_JSON=$(printf '%s\n' "${NOTEBOOK_IDS[@]}" | jq -R . | jq -s 'map({name: ("NB_Step_" + (tostring)), type: "TridentNotebook", dependsOn: [], properties: {notebookId: .}})')
-        PIPELINE_CONTENT=$(jq -cn --arg timeout "$ACTIVITY_TIMEOUT" --argjson retry "$RETRY_COUNT" --argjson retryInterval "$RETRY_INTERVAL" --argjson acts "$ACTIVITIES_JSON" '{properties: {description: "Auto-built pipeline", activities: $acts},}')
+        PIPELINE_CONTENT=$(jq -cn --arg timeout "$ACTIVITY_TIMEOUT" --argjson retry "$RETRY_COUNT" --argjson retryInterval "$RETRY_INTERVAL" --argjson acts "$ACTIVITIES_JSON" '{properties: {description: "Auto-built pipeline", activities: $acts}}')
         PIPELINE_B64=$(printf '%s' "$PIPELINE_CONTENT" | base64 -w 0)
         PIPELINE_DEF=$(jq -cn --arg payload "$PIPELINE_B64" '{parts: [{path: "pipeline-content.json", payload: $payload, payloadType: "InlineBase64"}]}')
         PIPELINE_BODY=$(jq -cn --arg name "$PIPELINE_NAME" --argjson definition "$PIPELINE_DEF" '{displayName: $name, definition: $definition}')
