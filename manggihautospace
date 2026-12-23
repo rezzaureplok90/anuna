@@ -9,7 +9,7 @@
 
 # --- 1. CONFIGURATION ---
 # Change ONLY the name here. The ID will be found automatically.
-TARGET_WORKSPACE_NAME="elearning-westus2"
+TARGET_WORKSPACE_NAME="mikylearning-australiaeast"
 
 # Microsoft Fabric API Base Configuration
 RESOURCE="https://api.fabric.microsoft.com"
