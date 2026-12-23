@@ -2,40 +2,41 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Microsoft Fabric: create workspaces across all regions
-# Requires: Azure CLI, Python 3
+# Microsoft Fabric - All Region Workspace Deployment
+# REAL DEPLOYMENT ONLY
+#
+# Requirements:
+#   Azure CLI
+#   Python 3
+#   Fabric API permissions
+#
 # Usage:
+#   chmod +x create-all-fabric-workspaces.sh
+#   az login
 #   ./create-all-fabric-workspaces.sh
-#   ./create-all-fabric-workspaces.sh --dry-run
 
 PREFIX="mikylearning"
 API="https://api.fabric.microsoft.com/v1"
 RESOURCE="https://api.fabric.microsoft.com"
 
-DRY_RUN="false"
-if [[ "${1:-}" == "--dry-run" ]]; then
-    DRY_RUN="true"
-fi
-
 command -v az >/dev/null || {
-    echo "ERROR: Install Azure CLI first."
+    echo "ERROR: Azure CLI not installed."
     exit 1
 }
 
 command -v python3 >/dev/null || {
-    echo "ERROR: Python3 is required."
+    echo "ERROR: Python3 not installed."
     exit 1
 }
 
 az account show >/dev/null 2>&1 || {
-    echo "ERROR: Login first using az login"
+    echo "ERROR: Login first: az login"
     exit 1
 }
 
 export FABRIC_PREFIX="$PREFIX"
 export FABRIC_API="$API"
 export FABRIC_RESOURCE="$RESOURCE"
-export FABRIC_DRY_RUN="$DRY_RUN"
 
 python3 <<'PY'
 import os
@@ -50,7 +51,6 @@ from datetime import datetime, timezone
 PREFIX = os.environ["FABRIC_PREFIX"]
 API = os.environ["FABRIC_API"]
 RESOURCE = os.environ["FABRIC_RESOURCE"]
-DRY_RUN = os.environ["FABRIC_DRY_RUN"] == "true"
 
 REPORT = "fabric-workspace-deployment.csv"
 results = []
@@ -102,7 +102,6 @@ def get_all_capacities():
         page = fabric_get(url)
         capacities.extend(page.get("value", []))
 
-        # Use the exact continuation URL returned by Fabric.
         url = page.get("continuationUri")
 
     return capacities
@@ -115,12 +114,12 @@ def select_capacity(region, items):
 
     for i, c in enumerate(items, 1):
         print(
-            f" {i}. {c.get('displayName')} | "
+            f"{i}. {c.get('displayName')} | "
             f"{c.get('sku')} | {c.get('id')}"
         )
 
     if not sys.stdin.isatty():
-        print("Non-interactive mode: skipping this region.")
+        print("Skipping region: manual capacity selection required.")
         return None
 
     choice = input(
@@ -130,40 +129,52 @@ def select_capacity(region, items):
     if choice.lower() == "s":
         return None
 
-    if not choice.isdigit() or not (1 <= int(choice) <= len(items)):
-        print("Invalid selection. Skipping region.")
+    if not choice.isdigit():
+        print("Invalid selection. Skipping.")
         return None
 
-    return items[int(choice) - 1]
+    index = int(choice) - 1
+
+    if index < 0 or index >= len(items):
+        print("Invalid selection. Skipping.")
+        return None
+
+    return items[index]
 
 def write_report():
-    with open(REPORT, "w", newline="", encoding="utf-8") as f:
-        fields = [
-            "region",
-            "capacity_name",
-            "capacity_sku",
-            "capacity_id",
-            "workspace_name",
-            "workspace_id",
-            "status",
-            "message"
-        ]
+    fields = [
+        "region",
+        "capacity_name",
+        "capacity_sku",
+        "capacity_id",
+        "workspace_name",
+        "workspace_id",
+        "status",
+        "message"
+    ]
 
-        writer = csv.DictWriter(f, fieldnames=fields)
+    with open(
+        REPORT,
+        "w",
+        newline="",
+        encoding="utf-8"
+    ) as f:
+        writer = csv.DictWriter(
+            f,
+            fieldnames=fields
+        )
         writer.writeheader()
         writer.writerows(results)
 
 print("=" * 65)
-print("MICROSOFT FABRIC - ALL REGION WORKSPACE AUTOMATION")
+print("MICROSOFT FABRIC - REAL WORKSPACE DEPLOYMENT")
 print("=" * 65)
 
-if DRY_RUN:
-    print("MODE: DRY RUN - no workspaces will be created.")
-
 account = az_json(["account", "show"])
+
 print("Account:", account.get("user", {}).get("name", "Unknown"))
 
-print("\n[1] Discovering Fabric capacities...")
+print("\n[1/4] Discovering all accessible capacities...")
 
 try:
     capacities = get_all_capacities()
@@ -188,14 +199,18 @@ if not active:
 regions = {}
 
 for capacity in active:
-    regions.setdefault(capacity["region"], []).append(capacity)
+    regions.setdefault(
+        capacity["region"], []
+    ).append(capacity)
 
-print("\n[2] Active capacity regions discovered:")
+print("\n[2/4] Regions with active capacities:")
 
 for region in sorted(regions):
-    print(f"  {region}: {len(regions[region])} active capacity(s)")
+    print(
+        f"{region}: {len(regions[region])} capacity(s)"
+    )
 
-print("\n[3] Processing regions...")
+print("\n[3/4] Creating workspaces...")
 
 created = 0
 failed = 0
@@ -220,15 +235,17 @@ for region in sorted(regions):
             "status": "SKIPPED",
             "message": "No capacity selected"
         })
+        write_report()
         continue
 
     capacity_id = capacity["id"]
     capacity_name = capacity.get("displayName", "")
     sku = capacity.get("sku", "")
 
-    timestamp = datetime.now(timezone.utc).strftime(
-        "%Y%m%d-%H%M%S"
-    )
+    timestamp = datetime.now(
+        timezone.utc
+    ).strftime("%Y%m%d-%H%M%S")
+
     suffix = uuid.uuid4().hex[:6]
 
     workspace_name = (
@@ -236,10 +253,10 @@ for region in sorted(regions):
     )
 
     print("\n" + "-" * 65)
-    print("Region:       ", region)
-    print("Capacity:     ", capacity_name)
-    print("SKU:          ", sku)
-    print("Workspace:    ", workspace_name)
+    print("Region:    ", region)
+    print("Capacity:  ", capacity_name)
+    print("SKU:       ", sku)
+    print("Workspace: ", workspace_name)
 
     record = {
         "region": region,
@@ -252,18 +269,11 @@ for region in sorted(regions):
         "message": ""
     }
 
-    if DRY_RUN:
-        record["status"] = "DRY_RUN"
-        record["message"] = "Ready for deployment"
-        results.append(record)
-        print("DRY RUN: Workspace not created.")
-        continue
-
     try:
         body = {
             "displayName": workspace_name,
             "description": (
-                f"Automated Microsoft Fabric workspace - {region}"
+                f"Automated Fabric workspace in {region}"
             ),
             "capacityId": capacity_id
         }
@@ -282,9 +292,9 @@ for region in sorted(regions):
 
         record["workspace_id"] = workspace_id
 
-        print("Created ID:", workspace_id)
+        print("Workspace ID:", workspace_id)
 
-        print("Verifying workspace assignment...")
+        print("Verifying workspace...")
 
         verified = fabric_get(
             f"{API}/workspaces/{workspace_id}"
@@ -292,7 +302,7 @@ for region in sorted(regions):
 
         if verified.get("capacityId") != capacity_id:
             raise RuntimeError(
-                "Capacity ID does not match after creation."
+                "Capacity assignment verification failed."
             )
 
         if verified.get("displayName") != workspace_name:
@@ -301,39 +311,37 @@ for region in sorted(regions):
             )
 
         record["status"] = "SUCCESS"
-        record["message"] = "Workspace and capacity verified"
+        record["message"] = (
+            "Workspace and capacity verified"
+        )
 
         created += 1
 
-        print("SUCCESS: Workspace verified.")
+        print("SUCCESS: Workspace created and verified.")
 
     except Exception as e:
         record["status"] = "FAILED"
         record["message"] = str(e)
+
         failed += 1
 
         print("FAILED:", e)
 
     results.append(record)
-
-    # Keep a recoverable report after every region.
     write_report()
 
-print("\n" + "=" * 65)
-print("DEPLOYMENT SUMMARY")
+print("\n[4/4] Deployment completed.")
+
+print("=" * 65)
+print("FINAL DEPLOYMENT SUMMARY")
 print("=" * 65)
 
-print("Active regions:       ", len(regions))
-print("Workspaces created:   ", created)
-print("Failed:               ", failed)
-print("Skipped:              ", skipped)
+print("Regions discovered:", len(regions))
+print("Created:", created)
+print("Failed:", failed)
+print("Skipped:", skipped)
 
-if DRY_RUN:
-    print("Dry-run regions:      ", len(regions) - skipped)
-
-write_report()
-
-print("\nDeployment report:", REPORT)
+print("\nCSV report:", REPORT)
 print("=" * 65)
 
 if failed:
