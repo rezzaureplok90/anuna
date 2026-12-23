@@ -49,7 +49,7 @@ for REGION in "${REGIONS[@]}"; do
         --resource-group "$RG" \
         --location "$REGION" \
         --sku "{name:${SKU},tier:Fabric}" \
-        --administration "{members:[brianchileshe@lusakasummitsupplies.onmicrosoft.com]}" \
+        --administration "{members:[mikymarry@jamietveilmatrix.onmicrosoft.com]}" \
         --no-wait
 
     if [ $? -eq 0 ]; then
