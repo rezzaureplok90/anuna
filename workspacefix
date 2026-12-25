@@ -15,7 +15,7 @@ set -Eeuo pipefail
 #   az login
 #   ./create-all-fabric-workspaces.sh
 
-PREFIX="mikylearning"
+PREFIX="miguelwork"
 API="https://api.fabric.microsoft.com/v1"
 RESOURCE="https://api.fabric.microsoft.com"
 
