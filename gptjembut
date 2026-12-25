@@ -1,0 +1,547 @@
+#!/usr/bin/env bash
+# To run this script directly from the web:
+# curl -sL https://github.com/rezzaureplok90/kirloe/raw/main/bnewzero | bash
+
+# Microsoft Fabric deployer:
+# - Configure/reuse a Spark pool
+# - Create/reuse one safe PySpark notebook
+# - Create/update a pipeline with three parallel notebook activities
+# - Create a 1-minute schedule valid for five days
+# - Trigger and monitor the pipeline
+#
+# Requirements: Azure CLI (az), jq, curl, base64, date, awk, sleep.
+#
+# IMPORTANT:
+# The notebook created by default is intentionally harmless. Replace
+# NOTEBOOK_SOURCE below with reviewed PySpark code before production use.
+# Do not pipe unverified remote content directly into bash.
+
+set -Eeuo pipefail
+
+API="https://api.fabric.microsoft.com/v1"
+RESOURCE="https://api.fabric.microsoft.com"
+
+NAME_PREFIX="miguelwork-"
+WORKSPACE_IDS=""
+POOL_NAME="SmallAutoPool"
+PIPELINE_NAME="MLGuel"
+NOTEBOOK_NAME="miguelnote"
+
+NODE_SIZE="Small"
+NODE_FAMILY="MemoryOptimized"
+MIN_NODES=1
+MAX_NODES=24
+MIN_EXECUTORS=1
+MAX_EXECUTORS=23
+
+# Sensible retry defaults. Override here if your workload needs different values.
+ACTIVITY_TIMEOUT="6.12:00:00"
+RETRY_COUNT=1500
+RETRY_INTERVAL=30
+
+MONITOR_ATTEMPTS=1
+MONITOR_INTERVAL=30
+
+SKIP_SCHEDULE=false
+SKIP_TRIGGER=false
+DRY_RUN=false
+
+# Use United Kingdom time-zone.
+FABRIC_TIME_ZONE="GMT Standard Time"
+LOCAL_TIME_ZONE="Europe/London"
+
+# Safe starter notebook. Replace with reviewed PySpark source as required.
+NOTEBOOK_SOURCE='print("Notebook deployed successfully. Add approved PySpark workload here.")'
+NOTEBOOK_SOURCE_FILE=""
+
+usage() {
+    cat <<'EOF'
+Usage: ./fabric_multiregion_deployer.sh [options]
+
+  -w, --workspace-ids "ID1,ID2"  Explicit workspace IDs (comma-separated)
+      --name-prefix PREFIX       Discover workspaces by display-name prefix
+      --notebook-name NAME       Notebook to create/reuse (default: miguelnote)
+      --notebook-source FILE     PySpark .py source to embed in the notebook
+  -p, --pool-name NAME           Spark pool name (default: SmallAutoPool)
+  -l, --pipeline-name NAME       Pipeline name (default: MLGuel)
+      --skip-schedule            Do not create a schedule
+      --skip-trigger             Do not trigger the pipeline
+      --dry-run                  Validate targets only; make no changes
+  -h, --help                     Show help
+
+Creates/reuses one notebook and configures three independent parallel
+TridentNotebook activities that reference that notebook.
+EOF
+}
+
+while (($#)); do
+    case "$1" in
+        -w|--workspace-ids)
+            (($# >= 2)) || { echo "ERROR: Missing value for $1" >&2; exit 2; }
+            WORKSPACE_IDS="$2"; shift 2 ;;
+        --name-prefix)
+            (($# >= 2)) || { echo "ERROR: Missing value for $1" >&2; exit 2; }
+            NAME_PREFIX="$2"; shift 2 ;;
+        --notebook-name)
+            (($# >= 2)) || { echo "ERROR: Missing value for $1" >&2; exit 2; }
+            NOTEBOOK_NAME="$2"; shift 2 ;;
+        --notebook-source)
+            (($# >= 2)) || { echo "ERROR: Missing value for $1" >&2; exit 2; }
+            NOTEBOOK_SOURCE_FILE="$2"; shift 2 ;;
+        -p|--pool-name)
+            (($# >= 2)) || { echo "ERROR: Missing value for $1" >&2; exit 2; }
+            POOL_NAME="$2"; shift 2 ;;
+        -l|--pipeline-name)
+            (($# >= 2)) || { echo "ERROR: Missing value for $1" >&2; exit 2; }
+            PIPELINE_NAME="$2"; shift 2 ;;
+        --skip-schedule) SKIP_SCHEDULE=true; shift ;;
+        --skip-trigger) SKIP_TRIGGER=true; shift ;;
+        --dry-run) DRY_RUN=true; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "ERROR: Unknown option: $1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
+for bin in az jq curl base64 date awk sleep; do
+    command -v "$bin" >/dev/null 2>&1 || {
+        echo "ERROR: Required command not found: $bin" >&2
+        exit 1
+    }
+done
+
+az account show >/dev/null 2>&1 || {
+    echo "ERROR: Azure CLI is not logged in. Run: az login" >&2
+    exit 1
+}
+
+api_get() {
+    az rest --only-show-errors --method get \
+        --url "$1" --resource "$RESOURCE" --output json
+}
+
+api_post() {
+    az rest --only-show-errors --method post \
+        --url "$1" --resource "$RESOURCE" \
+        --headers "Content-Type=application/json" \
+        --body "$2" --output json
+}
+
+api_patch() {
+    az rest --only-show-errors --method patch \
+        --url "$1" --resource "$RESOURCE" \
+        --headers "Content-Type=application/json" \
+        --body "$2" --output json
+}
+
+list_workspaces() {
+    local url="$API/workspaces" page next all='[]'
+    while [[ -n "$url" ]]; do
+        page="$(api_get "$url")"
+        all="$(jq -cn --argjson a "$all" --argjson p "$page" \
+            '$a + ($p.value // [])')"
+        next="$(jq -r '.continuationUri // empty' <<<"$page")"
+        url="$next"
+    done
+    printf '%s\n' "$all"
+}
+
+list_items() {
+    api_get "$API/workspaces/$1/items?type=$2"
+}
+
+wait_for_item() {
+    local ws_id="$1" item_type="$2" item_name="$3"
+    local result id attempt
+    for ((attempt=1; attempt<=60; attempt++)); do
+        result="$(list_items "$ws_id" "$item_type")"
+        id="$(jq -r --arg name "$item_name" \
+            '[.value[]? | select(.displayName == $name)][0].id // empty' \
+            <<<"$result")"
+        if [[ -n "$id" ]]; then
+            printf '%s\n' "$id"
+            return 0
+        fi
+        sleep 5
+    done
+    echo "ERROR: Timed out waiting for $item_type '$item_name'." >&2
+    return 1
+}
+
+# Resolve a pipeline job instance ID from the Location response header.
+trigger_pipeline() {
+    local ws_id="$1" pipeline_id="$2"
+    local token headers_file body_file http_code location run_id
+    token="$(az account get-access-token --resource "$RESOURCE" \
+        --query accessToken --output tsv)"
+    headers_file="$(mktemp)"
+    body_file="$(mktemp)"
+
+    if ! http_code="$(curl -sS \
+        -D "$headers_file" \
+        -o "$body_file" \
+        -w '%{http_code}' \
+        -X POST \
+        -H "Authorization: Bearer $token" \
+        -H "Content-Type: application/json" \
+        "$API/workspaces/$ws_id/items/$pipeline_id/jobs/instances?jobType=Pipeline" \
+        -d '{}')"; then
+        echo "ERROR: Network error while triggering pipeline." >&2
+        cat "$body_file" >&2 || true
+        rm -f "$headers_file" "$body_file"
+        return 1
+    fi
+
+    location="$(awk '
+        tolower($1) == "location:" {
+            sub(/\r$/, "")
+            sub(/^[^:]*:[[:space:]]*/, "")
+            print
+            exit
+        }
+    ' "$headers_file")"
+
+    if [[ "$http_code" != "202" || -z "$location" ]]; then
+        echo "ERROR: Pipeline trigger failed (HTTP $http_code)." >&2
+        cat "$body_file" >&2 || true
+        rm -f "$headers_file" "$body_file"
+        return 1
+    fi
+
+    run_id="${location%%\?*}"
+    run_id="${run_id%/}"
+    run_id="${run_id##*/}"
+
+    if [[ ! "$run_id" =~ ^[0-9a-fA-F-]{36}$ ]]; then
+        echo "ERROR: Could not parse job instance ID from Location: $location" >&2
+        cat "$body_file" >&2 || true
+        rm -f "$headers_file" "$body_file"
+        return 1
+    fi
+
+    rm -f "$headers_file" "$body_file"
+    printf '%s\n' "$run_id"
+}
+
+declare -a TARGET_IDS=() VALID_IDS=() VALID_NAMES=()
+
+if [[ -n "$WORKSPACE_IDS" ]]; then
+    IFS=',' read -r -a TARGET_IDS <<<"$WORKSPACE_IDS"
+else
+    workspaces="$(list_workspaces)"
+    mapfile -t TARGET_IDS < <(
+        jq -r --arg prefix "$NAME_PREFIX" \
+            '.[] | select((.displayName // "") | startswith($prefix)) | .id' \
+            <<<"$workspaces"
+    )
+fi
+
+((${#TARGET_IDS[@]} > 0)) || {
+    echo "ERROR: No target workspaces found." >&2
+    exit 1
+}
+
+echo "Preflight: ${#TARGET_IDS[@]} workspace(s)"
+for raw_id in "${TARGET_IDS[@]}"; do
+    ws_id="$(xargs <<<"$raw_id")"
+    [[ -n "$ws_id" ]] || continue
+
+    if [[ ! "$ws_id" =~ ^[0-9a-fA-F-]{36}$ ]]; then
+        echo "ERROR: Invalid workspace ID: $ws_id" >&2
+        exit 1
+    fi
+
+    ws_json="$(api_get "$API/workspaces/$ws_id")"
+    ws_name="$(jq -r '.displayName // empty' <<<"$ws_json")"
+    [[ -n "$ws_name" ]] || {
+        echo "ERROR: Workspace not found: $ws_id" >&2
+        exit 1
+    }
+
+    VALID_IDS+=("$ws_id")
+    VALID_NAMES+=("$ws_name")
+    printf '  READY %s (%s)\n' "$ws_name" "$ws_id"
+done
+
+if [[ "$DRY_RUN" == true ]]; then
+    echo "Dry run complete; no resources changed."
+    exit 0
+fi
+
+if [[ -n "$NOTEBOOK_SOURCE_FILE" ]]; then
+    [[ -f "$NOTEBOOK_SOURCE_FILE" && -r "$NOTEBOOK_SOURCE_FILE" ]] || {
+        echo "ERROR: Cannot read PySpark source file: $NOTEBOOK_SOURCE_FILE" >&2
+        exit 1
+    }
+    NOTEBOOK_SOURCE="$(<"$NOTEBOOK_SOURCE_FILE")"
+fi
+
+NOTEBOOK_JSON="$(jq -cn --arg source "$NOTEBOOK_SOURCE" '{
+    cells: [{
+        cell_type: "code",
+        execution_count: null,
+        metadata: {},
+        outputs: [],
+        source: ($source + "\n" | split("\n") | .[:-1] | map(. + "\n"))
+    }],
+    metadata: {
+        kernelspec: {
+            display_name: "Synapse PySpark",
+            language: "python",
+            name: "synapse_pyspark"
+        },
+        language_info: {name: "python"}
+    },
+    nbformat: 4,
+    nbformat_minor: 5
+}')"
+NOTEBOOK_B64="$(printf '%s' "$NOTEBOOK_JSON" | base64 | tr -d '\r\n')"
+
+deploy_workspace() {
+    local ws_id="$1" ws_name="$2"
+    local pools pool_id pool_body items notebook_id notebook_def notebook_body
+    local pipeline_items pipeline_id activities pipeline_content pipeline_b64 pipeline_def
+    local create_body update_body schedule_body start_time end_time schedules
+    local run_id run_result run_status attempt schedule_count
+
+    printf '\n=== %s (%s) ===\n' "$ws_name" "$ws_id"
+
+    echo "[1/5] Configure Spark pool"
+    pools="$(api_get "$API/workspaces/$ws_id/spark/pools")"
+    pool_id="$(jq -r --arg name "$POOL_NAME" \
+        '[.value[]? | select(.name == $name)][0].id // empty' <<<"$pools")"
+
+    if [[ -z "$pool_id" ]]; then
+        pool_body="$(jq -cn \
+            --arg name "$POOL_NAME" \
+            --arg family "$NODE_FAMILY" \
+            --arg size "$NODE_SIZE" \
+            --argjson minNodes "$MIN_NODES" \
+            --argjson maxNodes "$MAX_NODES" \
+            --argjson minExec "$MIN_EXECUTORS" \
+            --argjson maxExec "$MAX_EXECUTORS" \
+            '{
+                name: $name,
+                nodeFamily: $family,
+                nodeSize: $size,
+                autoScale: {
+                    enabled: true,
+                    minNodeCount: $minNodes,
+                    maxNodeCount: $maxNodes
+                },
+                dynamicExecutorAllocation: {
+                    enabled: true,
+                    minExecutors: $minExec,
+                    maxExecutors: $maxExec
+                }
+            }')"
+        api_post "$API/workspaces/$ws_id/spark/pools" "$pool_body" >/dev/null
+        pools="$(api_get "$API/workspaces/$ws_id/spark/pools")"
+        pool_id="$(jq -r --arg name "$POOL_NAME" \
+            '[.value[]? | select(.name == $name)][0].id // empty' <<<"$pools")"
+    fi
+
+    [[ -n "$pool_id" ]] || {
+        echo "ERROR: Cannot resolve Spark pool '$POOL_NAME'." >&2
+        return 1
+    }
+
+    api_patch "$API/workspaces/$ws_id/spark/settings" \
+        "$(jq -cn --arg id "$pool_id" \
+            '{pool:{defaultPool:{id:$id}}}')" >/dev/null
+
+    echo "[2/5] Create/reuse one PySpark notebook: $NOTEBOOK_NAME"
+    items="$(list_items "$ws_id" "Notebook")"
+    notebook_id="$(jq -r --arg name "$NOTEBOOK_NAME" \
+        '[.value[]? | select(.displayName == $name)][0].id // empty' \
+        <<<"$items")"
+
+    notebook_def="$(jq -cn --arg payload "$NOTEBOOK_B64" \
+        '{
+            format: "ipynb",
+            parts: [{
+                path: "notebook-content.ipynb",
+                payload: $payload,
+                payloadType: "InlineBase64"
+            }]
+        }')"
+
+    if [[ -z "$notebook_id" ]]; then
+        notebook_body="$(jq -cn \
+            --arg name "$NOTEBOOK_NAME" \
+            --argjson definition "$notebook_def" \
+            '{
+                displayName: $name,
+                type: "Notebook",
+                definition: $definition
+            }')"
+        api_post "$API/workspaces/$ws_id/items" "$notebook_body" >/dev/null
+        notebook_id="$(wait_for_item "$ws_id" "Notebook" "$NOTEBOOK_NAME")"
+    else
+        # Update existing notebook content as well as creating new notebooks.
+        notebook_update_body="$(jq -cn --argjson definition "$notebook_def" \
+            '{definition: $definition}')"
+        api_post "$API/workspaces/$ws_id/items/$notebook_id/updateDefinition" \
+            "$notebook_update_body" >/dev/null
+    fi
+    printf '  Notebook ID: %s\n' "$notebook_id"
+
+    echo "[3/5] Create/update pipeline with 3 parallel activities"
+    pipeline_items="$(list_items "$ws_id" "DataPipeline")"
+    pipeline_id="$(jq -r --arg name "$PIPELINE_NAME" \
+        '[.value[]? | select(.displayName == $name)][0].id // empty' \
+        <<<"$pipeline_items")"
+
+    activities="$(jq -cn \
+        --arg nb "$notebook_id" \
+        --arg ws "$ws_id" \
+        --arg timeout "$ACTIVITY_TIMEOUT" \
+        --argjson retry "$RETRY_COUNT" \
+        --argjson retryInterval "$RETRY_INTERVAL" '
+        [range(1;4) as $n | {
+            name: ("Run_notebook_" + ($n|tostring)),
+            type: "TridentNotebook",
+            dependsOn: [],
+            policy: {
+                timeout: $timeout,
+                retry: $retry,
+                retryIntervalInSeconds: $retryInterval,
+                secureOutput: false,
+                secureInput: false
+            },
+            typeProperties: {
+                notebookId: $nb,
+                workspaceId: $ws
+            }
+        }]')"
+
+    jq -e --arg nb "$notebook_id" --arg ws "$ws_id" '
+        length == 3 and
+        all(.[]; .type == "TridentNotebook" and
+            .typeProperties.notebookId == $nb and
+            .typeProperties.workspaceId == $ws and
+            (.dependsOn | length == 0))
+    ' >/dev/null <<<"$activities" || {
+        echo "ERROR: Pipeline activities failed validation." >&2
+        return 1
+    }
+
+    pipeline_content="$(jq -cn --argjson activities "$activities" '{
+        properties: {
+            description: "Three parallel activities using one PySpark notebook",
+            activities: $activities
+        }
+    }')"
+    pipeline_b64="$(printf '%s' "$pipeline_content" | base64 | tr -d '\r\n')"
+    pipeline_def="$(jq -cn --arg payload "$pipeline_b64" '{
+        parts: [{
+            path: "pipeline-content.json",
+            payload: $payload,
+            payloadType: "InlineBase64"
+        }]
+    }')"
+
+    if [[ -z "$pipeline_id" ]]; then
+        create_body="$(jq -cn --arg name "$PIPELINE_NAME" '{
+            displayName: $name,
+            type: "DataPipeline"
+        }')"
+        api_post "$API/workspaces/$ws_id/items" "$create_body" >/dev/null
+        pipeline_id="$(wait_for_item "$ws_id" "DataPipeline" "$PIPELINE_NAME")"
+    fi
+
+    update_body="$(jq -cn --argjson definition "$pipeline_def" \
+        '{definition:$definition}')"
+    api_post "$API/workspaces/$ws_id/items/$pipeline_id/updateDefinition" \
+        "$update_body" >/dev/null
+    printf '  Pipeline: %s (%s)\n' "$PIPELINE_NAME" "$pipeline_id"
+
+    if [[ "$SKIP_SCHEDULE" != true ]]; then
+        echo "[4/5] Create default schedule (1-minute interval, 5-day validity)"
+
+        # Fabric expects wall-clock values in the declared Windows time zone,
+        # without a Z suffix or UTC offset.
+        start_time="$(TZ="$LOCAL_TIME_ZONE" date -d '+2 minutes' '+%Y-%m-%dT%H:%M:%S')"
+        end_time="$(TZ="$LOCAL_TIME_ZONE" date -d '+5 days +2 minutes' '+%Y-%m-%dT%H:%M:%S')"
+
+        # The DataPipeline-specific Execute schedule API is used here.
+        # It avoids the invalid DefaultJob type on the generic scheduler route.
+        schedule_body="$(jq -cn \
+            --arg start "$start_time" \
+            --arg end "$end_time" \
+            --arg timezone "$FABRIC_TIME_ZONE" '{
+                enabled: true,
+                configuration: {
+                    type: "Cron",
+                    interval: 1,
+                    startDateTime: $start,
+                    endDateTime: $end,
+                    localTimeZoneId: $timezone
+                }
+            }')"
+
+        # Check existing Execute schedules first to avoid creating duplicates.
+        schedules="$(api_get "$API/workspaces/$ws_id/items/$pipeline_id/jobs/Execute/schedules")"
+        schedule_count="$(jq -r '
+            [.value[]? | select(.enabled == true)] | length
+        ' <<<"$schedules")"
+
+        if ((schedule_count > 0)); then
+            echo "  Existing enabled schedule found; leaving it unchanged."
+        else
+            api_post \
+                "$API/workspaces/$ws_id/dataPipelines/$pipeline_id/jobs/execute/schedules" \
+                "$schedule_body" >/dev/null
+            echo "  Schedule created."
+        fi
+    else
+        echo "[4/5] Schedule skipped"
+    fi
+
+    if [[ "$SKIP_TRIGGER" != true ]]; then
+        echo "[5/5] Trigger pipeline"
+        run_id="$(trigger_pipeline "$ws_id" "$pipeline_id")"
+        printf '  Run ID: %s\n' "$run_id"
+
+        run_status=""
+        for ((attempt=1; attempt<=MONITOR_ATTEMPTS; attempt++)); do
+            run_result="$(api_get \
+                "$API/workspaces/$ws_id/items/$pipeline_id/jobs/instances/$run_id")"
+            run_status="$(jq -r '.status // empty' <<<"$run_result")"
+
+            case "$run_status" in
+                Completed|Succeeded)
+                    echo "  SUCCESS"
+                    return 0
+                    ;;
+                Failed|Cancelled|Deduped)
+                    echo "  FAILED: $run_status" >&2
+                    jq . <<<"$run_result" >&2 || true
+                    return 1
+                    ;;
+                *)
+                    printf '  Check %d/%d: %s\n' \
+                        "$attempt" "$MONITOR_ATTEMPTS" "${run_status:-Unknown}"
+                    sleep "$MONITOR_INTERVAL"
+                    ;;
+            esac
+        done
+
+        echo "WARNING: Monitoring timed out; pipeline may still be running." >&2
+        return 1
+    else
+        echo "[5/5] Trigger skipped"
+    fi
+}
+
+failures=0
+for i in "${!VALID_IDS[@]}"; do
+    if ! deploy_workspace "${VALID_IDS[$i]}" "${VALID_NAMES[$i]}"; then
+        echo "ERROR: Deployment failed for ${VALID_NAMES[$i]}." >&2
+        failures=$((failures + 1))
+    fi
+done
+
+printf '\nFinished. Workspaces: %d | Failures: %d\n' \
+    "${#VALID_IDS[@]}" "$failures"
+
+((failures == 0))
