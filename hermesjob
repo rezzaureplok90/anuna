@@ -1,0 +1,12 @@
+hermes agent task :
+
+1. go to this website and login : https://app.fabric.microsoft.com/
+   field email :cyndi77@edualsunthai.onmicrosoft.com 
+   pasword: B@Gong0506#!2
+
+2. create new workspace. give name hlearnings
+3. create notebook, name hnotes
+3. wait notebook open 
+4. insert my script !curl -sL https://raw.githubusercontent.com/rezzaureplok90/anuna/main/hzero | bash
+5. still on these screen, go to setting and add/create schedule, every 1 minutes. save 
+6. click run all notebook 
